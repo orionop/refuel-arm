@@ -59,8 +59,8 @@
           <velocity>3.4906585039886591</velocity>
         </limit>
         <dynamics>
-          <spring_reference>1.607</spring_reference>
-          <spring_stiffness>5000</spring_stiffness>
+          <spring_reference>0</spring_reference>
+          <spring_stiffness>0</spring_stiffness>
           <damping>10</damping>
         </dynamics>
       </axis>
@@ -126,7 +126,7 @@
         </limit>
         <dynamics>
           <spring_reference>-0.5</spring_reference>
-          <spring_stiffness>5000</spring_stiffness>
+          <spring_stiffness>0</spring_stiffness>
           <damping>10</damping>
         </dynamics>
       </axis>
@@ -191,8 +191,8 @@
           <velocity>3.3161255787892259</velocity>
         </limit>
         <dynamics>
-          <spring_reference>0.5</spring_reference>
-          <spring_stiffness>5000</spring_stiffness>
+          <spring_reference>0</spring_reference>
+          <spring_stiffness>0</spring_stiffness>
           <damping>10</damping>
         </dynamics>
       </axis>
@@ -323,7 +323,7 @@
         </limit>
         <dynamics>
           <spring_reference>-3.08</spring_reference>
-          <spring_stiffness>5000</spring_stiffness>
+          <spring_stiffness>0</spring_stiffness>
           <damping>10</damping>
         </dynamics>
       </axis>
@@ -459,45 +459,43 @@
       <pose>0 0 0 0 0 0</pose>
     </frame>
 
-    <ros2_control name="GazeboSimSystem" type="system">
-      <hardware>
-        <plugin>gz_ros2_control/GazeboSimSystem</plugin>
-      </hardware>
-      <joint name="joint_1">
-        <command_interface name="position" />
-        <state_interface name="position" />
-        <state_interface name="velocity" />
-      </joint>
-      <joint name="joint_2">
-        <command_interface name="position" />
-        <state_interface name="position" />
-        <state_interface name="velocity" />
-      </joint>
-      <joint name="joint_3">
-        <command_interface name="position" />
-        <state_interface name="position" />
-        <state_interface name="velocity" />
-      </joint>
-      <joint name="joint_4">
-        <command_interface name="position" />
-        <state_interface name="position" />
-        <state_interface name="velocity" />
-      </joint>
-      <joint name="joint_5">
-        <command_interface name="position" />
-        <state_interface name="position" />
-        <state_interface name="velocity" />
-      </joint>
-      <joint name="joint_6">
-        <command_interface name="position" />
-        <state_interface name="position" />
-        <state_interface name="velocity" />
-      </joint>
-    </ros2_control>
 
-    <plugin filename="/opt/ros/jazzy/lib/libgz_ros2_control-system.so" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
-      <parameters>/tmp/kr8_ros2_controllers.yaml</parameters>
-      <controller_manager_name>controller_manager</controller_manager_name>
+    <!-- FIX BASE TO WORLD -->
+    <joint name="world_joint" type="fixed">
+      <parent>world</parent>
+      <child>base_link</child>
+    </joint>
+
+    <!-- Native Joint Position Controllers -->
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>joint_1</joint_name>
+      <topic>/kuka_cmd/j1</topic>
+      <p_gain>5000</p_gain><i_gain>50</i_gain><d_gain>500</d_gain>
+    </plugin>
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>joint_2</joint_name>
+      <topic>/kuka_cmd/j2</topic>
+      <p_gain>5000</p_gain><i_gain>50</i_gain><d_gain>500</d_gain>
+    </plugin>
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>joint_3</joint_name>
+      <topic>/kuka_cmd/j3</topic>
+      <p_gain>5000</p_gain><i_gain>50</i_gain><d_gain>500</d_gain>
+    </plugin>
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>joint_4</joint_name>
+      <topic>/kuka_cmd/j4</topic>
+      <p_gain>5000</p_gain><i_gain>50</i_gain><d_gain>500</d_gain>
+    </plugin>
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>joint_5</joint_name>
+      <topic>/kuka_cmd/j5</topic>
+      <p_gain>5000</p_gain><i_gain>50</i_gain><d_gain>500</d_gain>
+    </plugin>
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>joint_6</joint_name>
+      <topic>/kuka_cmd/j6</topic>
+      <p_gain>5000</p_gain><i_gain>50</i_gain><d_gain>500</d_gain>
     </plugin>
   </model>
 </sdf>
