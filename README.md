@@ -19,7 +19,7 @@ task, built and run in simulation on ROS 2 Jazzy and Gazebo Harmonic.
 | Admittance control | Yields to measured contact force during nozzle insertion | `refueling/admittance_controller.py`, `refueling/admittance_node.py` |
 
 `refueling/refuel_mission.py` runs these as one mission that moves between configuration-space planning and
-Cartesian tracking. The thesis results are for the UR5.
+Cartesian tracking. The thesis is built around the UR5.
 
 ## Repository layout
 
