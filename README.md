@@ -11,12 +11,10 @@ task, built and run in simulation on ROS 2 Jazzy and Gazebo Harmonic.
 
 ## Method
 
-| Stage | What it does | File |
-|---|---|---|
-| Analytical inverse kinematics | Paden-Kahan subproblems give exact, constant-time solutions, with a selector that keeps the arm from jumping between solution branches | `refueling/kuka_refuel_ws/src/kuka_kr6_gazebo/scripts/ik_geometric.py` |
-| STOMP | Gradient-free stochastic optimisation of smooth, collision-free gross motion | `refueling/stomp_collision.py` |
-| Bubble strips | Deflects the path in real time around obstacles that appear after planning | `refueling/bubble_strips.py` |
-| Admittance control | Yields to measured contact force during nozzle insertion | `refueling/admittance_controller.py`, `refueling/admittance_node.py` |
+1. **Analytical inverse kinematics.** Paden-Kahan subproblems give exact, constant-time solutions. A selector keeps the arm from jumping between solution branches.
+2. **STOMP.** Gradient-free stochastic optimisation plans smooth, collision-free gross motion.
+3. **Bubble strips.** The path deflects in real time around obstacles that appear after planning.
+4. **Admittance control.** The arm yields to measured contact force during nozzle insertion.
 
 `refueling/refuel_mission.py` runs these as one mission that moves between configuration-space planning and
 Cartesian tracking. The thesis is built around the UR5.
