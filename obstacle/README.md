@@ -60,4 +60,3 @@ python3 obstacle/scripts/benchmark.py
 The safety methods are designed to be "plug-and-play" within a ROS 1 node. The `SafetyMethod.step()` function consumes a `RobotState` (derived from `/joint_states`) and `Obstacle` data (derived from YOLOv11/Point Cloud) to produce a safe `qdot_cmd` for the KUKA joint trajectory controllers.
 
 ---
-**Note:** For the meeting on May 12th, refer to `artifacts/benchmark_report.md` for a detailed analysis of method performance on the KR6 R700 hardware.

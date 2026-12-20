@@ -64,3 +64,19 @@ obstacle/neo_baseline/neo/
 obstacle/neo_baseline/robotics-toolbox-python/
 obstacle/neo_baseline/swift/
 obstacle/neo_baseline/pybullet_build.log
+
+# Deprecated / not in use (kept locally)
+deprecated/
+ros_venv/
+
+# ROS 2 build outputs
+**/build/
+**/install/
+**/log/
+
+# Keys and environment files
+.env
+.env.*
+*.pem
+*.key
+*.p12

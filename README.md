@@ -1,77 +1,80 @@
-# Autonomous Robotic Refueling Architecture
+# Autonomous Robotic Refuelling
 
-**Author:** Anurag Shetye  
-**Affiliation:** Systems and Control Engineering, Indian Institute of Technology Bombay (IIT Bombay)
+**Anurag Shetye**
+Bachelor's thesis, carried out at the Centre for Systems and Control, IIT Bombay, advised by Prof. Arpita Sinha (2026)
 
-This repository contains the source code for a novel autonomous motion planning architecture designed for unstructured environments. It overcomes the limitations of traditional iterative Inverse Kinematics (IK) solvers and heavy sampling-based global planners by integrating three deeply specialized algorithms into a single continuous pipeline.
+[Project page](https://anuragshetye.com/research/robotic-refuelling)
 
-Currently targets **ROS 2 Jazzy + Gazebo Harmonic (Gz Sim)**.
+Refuelling by robot arm means reaching a fuel inlet in a cluttered workspace that a person may be moving through,
+then making contact without forcing the structure being entered. This repository holds the motion pipeline for that
+task, built and run in simulation on ROS 2 Jazzy and Gazebo Harmonic.
 
-## System Architecture
+## Method
 
-The motion planning stack seamlessly transitions between Configuration Space (C-Space) and Workspace (Cartesian) tracking:
+| Stage | What it does | File |
+|---|---|---|
+| Analytical inverse kinematics | Paden-Kahan subproblems give exact, constant-time solutions, with a selector that keeps the arm from jumping between solution branches | `refueling/kuka_refuel_ws/src/kuka_kr6_gazebo/scripts/ik_geometric.py` |
+| STOMP | Gradient-free stochastic optimisation of smooth, collision-free gross motion | `refueling/stomp_collision.py` |
+| Bubble strips | Deflects the path in real time around obstacles that appear after planning | `refueling/bubble_strips.py` |
+| Admittance control | Yields to measured contact force during nozzle insertion | `refueling/admittance_controller.py`, `refueling/admittance_node.py` |
 
-1. **Algebraic Inversion (IK-Geo)**: Constant-time, exact spatial tracking based on Paden-Kahan subproblems.
-2. **Derivative-Based Selector**: A custom physics filter evaluating Velocity, Acceleration, and Jerk over a rolling history buffer.
-3. **Stochastic Optimization (STOMP)**: Gradient-free global planner that generates smooth, collision-free gross motion trajectories avoiding Cartesian obstacles.
-4. **Geometric Reactivity (Bubble Strips)**: Real-time topological deflection via continuous collision evasion using Jacobian Transpose mapping.
-5. **Force-Compliant Admittance Control**: Closed-loop admittance layer ($M\ddot{x} + D\dot{x} + Kx = F_{ext}$) enabling safe nozzle insertion via force-to-joint mapping.
+`refueling/refuel_mission.py` runs these as one mission that moves between configuration-space planning and
+Cartesian tracking. The thesis results are for the UR5.
 
-## Directory Structure
+## Repository layout
 
-- `kuka_refuel_ws/`: The main ROS 2 workspace containing the simulation, robot descriptions, and controllers for KUKA KR6 R700 and UR5.
-- Core Motion Planning (Pure Python):
-  - `ik_geometric.py`
-  - `stomp_collision.py`
-  - `bubble_strips.py`
-  - `admittance_controller.py`
-- Mission Execution:
-  - `refuel_mission.py`
-  - `admittance_node.py`
-  - `animate_gazebo.py`
-- `deprecated/`: Old iterations, unused scripts, ROS 1 Noetic code, and temporary scratchpads. Stored here to maintain a clean root workspace.
+```
+refueling/                 refuelling pipeline (thesis work)
+├── refuel_mission.py      mission runner
+├── stomp_collision.py     trajectory optimisation
+├── bubble_strips.py       reactive path deformation
+├── admittance_*.py        force-compliant insertion
+├── car_model.py           fuel inlet target and markers
+├── animate_gazebo.py      Gazebo animation
+└── kuka_refuel_ws/src/    ROS 2 packages: robot descriptions, worlds, launch files
+obstacle/                  companion study of reactive obstacle-avoidance methods (see obstacle/README.md)
+```
 
-## Getting Started
+## Installation
 
-### Prerequisites
-- Ubuntu 24.04
-- ROS 2 Jazzy
-- Gazebo Harmonic (Gz Sim)
-- Python 3.12+
-
-### Build the ROS 2 Workspace
+Requirements: Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic, Python 3.12, and NumPy, SciPy and Matplotlib.
 
 ```bash
-# Source ROS 2
 source /opt/ros/jazzy/setup.bash
-
-# Build the workspace
-cd kuka_refuel_ws
+cd refueling/kuka_refuel_ws
 colcon build --symlink-install
 source install/setup.bash
 ```
 
-### Launch the Simulation
+## Running
+
+Start the UR5 simulation:
 
 ```bash
-# For KUKA KR6 R700
-ros2 launch kuka_kr6_gazebo gazebo.launch.py
-
-# For UR5
 ros2 launch ur5_gazebo ur5_refuel.launch.py
 ```
 
-### Run the Refueling Mission
-
-Once the simulation is running, execute the 4-phase hybrid mission orchestrator:
+In a second sourced terminal, from `refueling/`:
 
 ```bash
-# KUKA Execution
-python3 refuel_mission.py --ros --robot kuka
-
-# UR5 Execution (with Force-Compliant insertion)
-python3 refuel_mission.py --ros --robot ur5 --compliant
-
-# Dry-run / Visualization only
-python3 refuel_mission.py --robot kuka
+python3 refuel_mission.py --ros --robot ur5 --compliant   # force-compliant insertion
+python3 refuel_mission.py --robot ur5                     # dry run without ROS
 ```
+
+The mission runner also accepts `--robot kuka`, `kr8` and `ur20`, plus `--seed` and `--waypoints`.
+
+## Citation
+
+```bibtex
+@misc{shetye2026refuelling,
+  author = {Shetye, Anurag},
+  title  = {Design of Robotic Arm for Autonomous Refueling Systems},
+  note   = {Bachelor's thesis},
+  year   = {2026}
+}
+```
+
+## Licence
+
+The code is released under the [MIT Licence](LICENSE). Robot meshes and descriptions under
+`refueling/kuka_refuel_ws/src/` come from their respective vendors and ROS packages and keep their own terms.
