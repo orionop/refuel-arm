@@ -777,7 +777,7 @@ def main():
     print("=" * 65)
 
     print(f"\n[Target]       [{target_xyz[0]:.3f}, {target_xyz[1]:.3f}, {target_xyz[2]:.3f}]")
-    if active_robot == "kr8":
+    if active_robot in ("kr8", "ur20"):
         target_xyz = np.array([1.296, 0.095, 0.715])
     
     inlet_xyz, inlet_R = get_inlet_pose(target_xyz, robot=active_robot)
@@ -825,11 +825,19 @@ def main():
         print(f"  No valid IK solution for {active_robot.upper()} Dispenser!")
         return
     q_disp = Q_v_disp[:, 0]
+    _, p_disp = fwd_kinematics(q_disp, kin=kin_params)
+    if np.linalg.norm(p_disp - DISPENSER_XYZ) > 1e-3:
+        print(f"  Dispenser is out of reach for {active_robot.upper()}.")
+        return
     print(f"     Dispenser Joints: {np.round(np.degrees(q_disp), 1)} deg")
 
     _, p_chk = fwd_kinematics(q_target, kin=kin_params)
     print(f"     Target Joints:    {np.round(np.degrees(q_target), 1)} deg")
-    print(f"     Target FK error:  {np.linalg.norm(p_chk - inlet_xyz):.2e} m")
+    target_err = np.linalg.norm(p_chk - inlet_xyz)
+    print(f"     Target FK error:  {target_err:.2e} m")
+    if target_err > 1e-3:
+        print(f"  Target is out of reach for {active_robot.upper()}. Set --target-x, --target-y and --target-z.")
+        return
 
     # ── Step 2: Obstacle Sync ──────────────────────────────────────
     print("\n[Obstacles] Syncing spherical collision envelopes for static Gazebo meshes...")

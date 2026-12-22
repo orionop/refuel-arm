@@ -376,7 +376,6 @@ def IK_solve(R, p, robot="kuka"):
     if Q.size == 0:
         # Fallback numerical IK
         from scipy.optimize import least_squares
-        import numpy as np
         Q_num = []
         def residuals(q_opt):
             R_cur, p_cur = fwd_kinematics(q_opt, kin=kin)
