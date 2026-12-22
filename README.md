@@ -58,42 +58,28 @@ along the path. No run collided. The smallest clearance was 8.2 cm, and the mean
   <sub>Minimum clearance between the arm and the obstacles in each run</sub>
 </p>
 
-**Moving obstacles.** A companion study in `obstacle/` compares four reactive methods on a KUKA KR6 R700 over ten
-scenarios in an offline kinematic simulation, most of them with an obstacle moving towards the arm.
-
-| Method | Collisions | Smallest separation |
-|---|---|---|
-| Distance threshold with stop | 8 of 10 | -13.5 cm |
-| Artificial potential field with circular fields | 0 of 10 | 15.0 cm |
-| NEO velocity damper | 0 of 10 | 5.4 cm |
-| High-order control barrier function | 0 of 10 | 15.0 cm |
-
-A negative separation means the obstacle passed into the arm.
-
 ## Repository layout
 
 ```
-refueling/                 refuelling pipeline (thesis work)
+refueling/
 ├── refuel_mission.py      mission runner
 ├── stomp_collision.py     trajectory optimisation
 ├── bubble_strips.py       reactive path deformation
 ├── admittance_*.py        force-compliant insertion
 ├── car_model.py           fuel inlet target and markers
-├── animate_gazebo.py      Gazebo animation
 └── kuka_refuel_ws/src/    ROS 2 packages: robot descriptions, worlds, launch files
-obstacle/                  companion study of reactive avoidance methods
 ```
 
 ## Installation
 
-Requirements: Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic, Python 3.12. The mission planner and the comparison
-need only Python:
+Requirements: Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic, Python 3.12. The mission planner needs only
+Python:
 
 ```bash
-pip install numpy scipy matplotlib linearSubproblemSltns qpsolvers osqp
+pip install numpy scipy matplotlib linearSubproblemSltns
 ```
 
-For Gazebo, build the ROS 2 workspace:
+For the ROS 2 launch files, build the workspace:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -104,29 +90,50 @@ source install/setup.bash
 
 ## Running
 
-Plan the full mission without ROS, from `refueling/`:
+Plan the full mission without ROS or Gazebo, from `refueling/`:
 
 ```bash
-python3 refuel_mission.py --robot ur20
+python3 refuel_mission.py --robot kr8
 ```
 
-This plans every segment, reports the clearance and the endpoint error, and saves two plots to `output_graphs/`.
-The station needs a longer reach than the KR6 R700 has, so this
-command plans with a UR20. If a target is out of reach of the chosen arm, the runner stops and
-says so. The UR20 uses a numerical inverse-kinematics solver. The analytical one covers the UR5 and the KUKA arms.
+This plans every segment for a KUKA KR8 R2100, whose reach covers the whole station, and saves two plots to
+`output_graphs/`. It reports the clearance of each segment, plans again if a path is not clear, and stops if none is.
 
-Open an arm in Gazebo:
+Run the mission in Gazebo, which needs no ROS. Start the station in one terminal, from `refueling/`:
 
 ```bash
-ros2 launch kuka_kr6_gazebo gas_station.launch.py   # KUKA KR8 at the fuel station
-ros2 launch ur5_gazebo ur5_refuel.launch.py         # UR5
+cd kuka_refuel_ws/src/kuka_kr6_gazebo
+GZ_SIM_RESOURCE_PATH=$PWD/models gz sim -r worlds/refuel_gas_station_demo.sdf
 ```
 
-Run the comparison of reactive methods, from the repository root:
+And the mission in another, from `refueling/`:
 
 ```bash
-python3 obstacle/scripts/benchmark.py
+python3 refuel_mission.py --robot kr8 --gazebo
 ```
+
+On macOS, start the server with `gz sim -s -r` and the window with `gz sim -g`. The car model is downloaded on the
+first start.
+
+Open the KR6 R700 or the UR5 with ROS 2 controllers:
+
+```bash
+ros2 launch kuka_kr6_gazebo gazebo.launch.py    # KUKA KR6 R700
+ros2 launch ur5_gazebo ur5_refuel.launch.py     # UR5
+```
+
+### Using your own arm
+
+1. Add the joint axes, link offsets and joint limits of the arm to `ik_geometric.py`, in the form of `KIN_KR8_R2100`,
+   and a branch for it in `IK_solve`. The analytical solver covers arms with a spherical wrist and two parallel axes,
+   such as the KUKA arms, and the UR5. Other arms can use the numerical solver, as the UR20 entry does.
+2. Add an entry to `STATIONS` in `refuel_mission.py`: the inlet and dispenser positions, the direction in which the
+   nozzle enters, the obstacles and the rest pose. `--target X Y Z` and `--dispenser X Y Z` override the positions.
+3. To drive the arm, set its joint topics in `send_trajectory_gazebo`, or its controller and joint names in
+   `ROS_CONFIG` for `--ros`.
+
+`admittance_controller.py` holds the insertion controller and does not depend on the arm. It takes the measured force
+and returns the position offset. `admittance_node.py` runs it on a UR5 with a force sensor.
 
 ## Citation
 

@@ -35,7 +35,6 @@ install(FILES
 # Install Python scripts
 install(PROGRAMS
   scripts/ik_geometric.py
-  scripts/refuel_mission_commander.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

@@ -17,8 +17,9 @@ Hybrid C-Space / W-Space 8-phase mission architecture:
 Random obstacles are avoided via STOMP. Fine insertion/extraction uses 
 Cartesian interpolation with fixed orientation for straight-line path.
 
-Run locally:   python3 refuel_mission.py --robot kr8
-Run in Gazebo: python3 refuel_mission.py --robot kr8 --ros
+Plan only:     python3 refuel_mission.py --robot kr8
+Run in Gazebo: python3 refuel_mission.py --robot kr8 --gazebo
+To use another arm or station, add an entry to STATIONS below.
 """
 import sys
 import os
@@ -34,11 +35,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(
 
 from ik_geometric import ( # type: ignore
     IK_spherical_2_parallel, fwd_kinematics, rot,
-    IK_solve, KIN_UR5, KIN_KR6_R700, KIN_KR210_R3100, KIN_KR8_R2100, KIN_UR20
+    IK_solve, KIN_UR5, KIN_KR8_R2100
 )
 
 from stomp_collision import stomp_optimize # type: ignore
-from bubble_strips import bubble_strip_deform, set_kinematics as bs_set_kinematics # type: ignore
+from bubble_strips import bubble_strip_deform, clearance, set_kinematics as bs_set_kinematics # type: ignore
 from car_model import ( # type: ignore
     get_inlet_pose, get_preapproach_pose, spawn_target_marker,
     TARGET_XYZ_DEFAULT,
@@ -62,37 +63,38 @@ def limits_deg_to_rad(limits_deg: np.ndarray) -> np.ndarray:
 
 # Upright "Candle" home pose for KUKA
 Q_HOME     = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-# "Bonkers" Spawn Pose (Rest) for KR8 (J5 shifted by +2pi to stay in limits)
+# Rest pose of the KR8, the pose it has when Gazebo starts (J5 shifted by +2pi to stay in limits)
 Q_REST     = np.array([1.607, -0.5, 0.5, 0.0, 3.203, 0.0])
 DWELL_TIME = 5.0
 OBS_RADIUS = 0.15
 
-# --- Distance Hallucination Configuration ---
-# Helps the 0.7m reach KUKA work in a 3.0m scale "Perfect World" 
-HALLUCINATION_FACTOR = 1.0
-HALLUCINATION_ENABLED = False
-
-def hallucinate_point(real_xyz):
-    """Snaps a remote world point to a reachable 0.45m point in the same direction."""
-    if not HALLUCINATION_ENABLED:
-        return real_xyz
-    
-    # Calculate horizontal distance to target
-    dist_2d = np.linalg.norm(real_xyz[:2])
-    if dist_2d < 1e-3:
-        return real_xyz
-    
-    # Reach exactly 0.25m in that direction (Ensures J5 stays within +/- 120deg)
-    target_reach = 0.25
-    scale = target_reach / dist_2d
-    
-    hallucinated = np.copy(real_xyz)
-    hallucinated[0] = real_xyz[0] * scale
-    hallucinated[1] = real_xyz[1] * scale
-    
-    # Set height to 0.35m (Proven safe Z)
-    hallucinated[2] = 0.35 
-    return hallucinated
+# Everything that depends on the arm and the station. Positions are in metres in the
+# frame of the robot base. approach_yaw is the direction, in degrees, in which the nozzle
+# enters the inlet. Obstacles are spheres: (centre, radius).
+STATIONS = {
+    'kr8': {   # worlds/refuel_gas_station_demo.sdf
+        'kin': KIN_KR8_R2100,
+        'target': [1.296, 0.242, 0.715],
+        'dispenser': [0.181, 1.330, 0.925],
+        'approach_yaw': 3.2,      # straight at the side of the car
+        'obstacles': [
+            (np.array([0.990, 1.218, 0.20]), 0.35),    # traffic cone
+            (np.array([1.40, -0.50, 0.50]), 0.60),     # front corner of the car
+        ],
+        'rest': Q_REST,
+    },
+    'ur5': {
+        'kin': KIN_UR5,
+        'target': list(TARGET_XYZ_DEFAULT),
+        'dispenser': [0.230, 1.459, 1.123],
+        'approach_yaw': None,     # fixed tool orientation from car_model.py
+        'obstacles': [
+            (np.array([0.972, 1.266, 0.208]), 0.40),
+            (np.array([1.527, -0.954, 0.708]), 0.50),
+        ],
+        'rest': Q_HOME,
+    },
+}
 
 
 # ── Utility ───────────────────────────────────────────────────────
@@ -327,51 +329,87 @@ def plan_stomp(q_start, q_goal, obstacles, name, n_wp=30, limits=None, kin=None)
     return traj
 
 
-def plan_cartesian(pos_start, pos_goal, R_fixed, q_seed, name, n_wp=20, kin=None):
+def plan_cartesian(pos_start, pos_goal, R_fixed, q_seed, name, n_wp=20, kin=None, robot="kr8"):
     """Straight-line Cartesian interpolation with IK at every point.
-    
-    Uses platform-specific IK_solve for UR5 or KUKA.
+
+    Returns None if a point on the line has no valid IK solution.
     """
     print(f"\n  Planning: {name} (Cartesian, {n_wp} wp)")
-    active_bot = "kuka"
-    if kin is not None and hasattr(kin, 'get'):
-        h_matrix = np.asarray(kin.get('H'))
-        lims = kin.get('joint_limits', [])
-        if h_matrix[2, 0] > 0:
-            # UR family — distinguish UR20 (large upper-arm) from UR5
-            p_matrix = np.asarray(kin.get('P'))
-            if p_matrix[0, 2] > 0.5:   # upper-arm length > 0.5 m → UR20
-                active_bot = "ur20"
-            else:
-                active_bot = "ur5"
-        elif len(lims) >= 2 and lims[1][0] < -200:
-            active_bot = "kr8"
-    
     traj = np.zeros((n_wp, 6))
     history = [q_seed.copy()]
     
     for i in range(n_wp):
         alpha = i / (n_wp - 1)
         p_i = (1 - alpha) * pos_start + alpha * pos_goal
-        Q = IK_solve(R_fixed, p_i, robot=active_bot)
+        Q = IK_solve(R_fixed, p_i, robot=robot)
         
         # Safeguard limits
         l_dict = kin.get('joint_limits', JOINT_LIMITS) if (kin is not None and hasattr(kin, 'get')) else JOINT_LIMITS # type: ignore
         Q_valid = filter_solutions(Q, history[-1], limits=l_dict)
         
         if Q_valid.size == 0:
-            print(f"     WARNING: no IK at wp {i}, falling back to prev")
-            traj[i] = history[-1]
-        else:
-            traj[i] = Q_valid[:, 0]
-            history.append(traj[i])
-            if len(history) > 3:
-                history.pop(0)
+            print(f"     No valid IK solution at waypoint {i}")
+            return None
+        traj[i] = Q_valid[:, 0]
+        history.append(traj[i])
+        if len(history) > 3:
+            history.pop(0)
     
     _, p_end = fwd_kinematics(traj[-1], kin=kin)
     err = np.linalg.norm(p_end - pos_goal)
     print(f"     Cartesian: {n_wp} wp, endpoint FK error: {err:.2e} m")
     return traj
+
+
+def path_clearance(traj, obstacles):
+    """Smallest distance between the arm and the obstacles along a path (m)."""
+    return min(clearance(q, obstacles) for q in traj)
+
+
+def plan_clear(q_start, q_goal, obstacles, name, n_wp, limits, kin, attempts=3):
+    """plan_stomp, repeated until the path is clear. Returns None if no attempt is."""
+    for k in range(attempts):
+        traj = plan_stomp(q_start, q_goal, obstacles, name, n_wp, limits=limits, kin=kin)
+        rho = path_clearance(traj, obstacles)
+        print(f"     Clearance: {rho:.3f} m")
+        if rho > 0:
+            return traj
+        print(f"     Attempt {k + 1} of {attempts} is not clear of the obstacles")
+    return None
+
+
+def straight_in_pose(inlet_xyz, yaw_deg, standoff, kin, limits, obstacles, q_ref, robot):
+    """Inlet orientation and joint poses for a nozzle entering along approach_yaw.
+
+    The nozzle is round, so its roll about the approach axis is free. Of the rolls whose
+    inlet and pre-approach poses are both valid and within 2 cm of the best clearance,
+    the pose closest to q_ref is used. Returns (R, pre_xyz, q_pre, q_inlet) or None.
+    """
+    found = []
+    Rz = rot(np.array([0, 0, 1]), np.radians(yaw_deg))
+    for roll in range(0, 360, 15):
+        R = Rz @ rot(np.array([1, 0, 0]), np.radians(roll))
+        pre_xyz = inlet_xyz - standoff * R[:, 0]
+        Q_in = filter_solutions(IK_spherical_2_parallel(R, inlet_xyz, kin), q_ref, limits=limits)
+        if Q_in.size == 0:
+            continue
+        Q_all = IK_spherical_2_parallel(R, pre_xyz, kin)
+        for q_in in Q_in.T:
+            Q_pre = filter_solutions(Q_all, q_in, limits=limits)
+            if Q_pre.size == 0:
+                continue
+            q_pre = Q_pre[:, 0]
+            if np.max(np.abs(q_pre - q_in)) > 0.8:     # not the same arm posture
+                continue
+            exact = all(np.linalg.norm(fwd_kinematics(q, kin=kin)[1] - p) < 1e-3
+                        for q, p in ((q_in, inlet_xyz), (q_pre, pre_xyz)))
+            if exact:
+                rho = min(clearance(q_in, obstacles), clearance(q_pre, obstacles))
+                found.append((rho, np.linalg.norm(q_pre - q_ref), R, pre_xyz, q_pre, q_in))
+    if not found:
+        return None
+    best = max(f[0] for f in found)
+    return min((f for f in found if f[0] >= best - 0.02), key=lambda f: f[1])[2:]
 
 
 def plan_fine(q_start, q_goal, n_wp=20):
@@ -393,10 +431,6 @@ def _ensure_ros_path():
 
 # ── Robot-specific ROS configuration ──────────────────────────────
 ROS_CONFIG = {
-    'kuka': {
-        'controller': '/kuka_kr210_controller/follow_joint_trajectory',
-        'joint_names': [f'joint_a{i}' for i in range(1, 7)],
-    },
     'kr8': {
         'controller': '/kr6_arm_controller/follow_joint_trajectory',
         'joint_names': [f'joint_{i}' for i in range(1, 7)],
@@ -411,58 +445,13 @@ ROS_CONFIG = {
 }
 
 
-def spawn_dots_gazebo(world_name='test_ur20'):
-    """Spawn yellow dispenser and inlet marker dots matching refuel_gas_station.sdf."""
-    import subprocess, tempfile
-    dots = [
-        ('dot_dispenser', 1.2640416622161865, -12.185000419616699, 1.2171000242233276),
-        ('dot_inlet',     0.11403899639844894, -13.236710548400879, 1.0072900056838989),
-    ]
-    for name, x, y, z in dots:
-        sdf = f"""<?xml version="1.0"?>
-<sdf version="1.9">
-  <model name="{name}">
-    <static>true</static>
-    <pose>{x} {y} {z} 0 0 0</pose>
-    <link name="link">
-      <visual name="vis">
-        <geometry><sphere><radius>0.12</radius></sphere></geometry>
-        <material><ambient>1 1 0 1</ambient><diffuse>1 1 0 1</diffuse></material>
-      </visual>
-      <collision name="col">
-        <geometry><sphere><radius>0.12</radius></sphere></geometry>
-      </collision>
-    </link>
-  </model>
-</sdf>"""
-        sdf_path = os.path.join(tempfile.gettempdir(), f"{name}.sdf")
-        with open(sdf_path, 'w') as f:
-            f.write(sdf)
-        result = subprocess.run(
-            ['gz', 'service', '-s', f'/world/{world_name}/create',
-             '--reqtype', 'gz.msgs.EntityFactory',
-             '--reptype', 'gz.msgs.Boolean',
-             '--timeout', '5000',
-             '--req', f'sdf_filename: "{sdf_path}" name: "{name}"'],
-            capture_output=True, text=True, timeout=15,
-        )
-        print(f"  Spawned {name} at [{x:.3f}, {y:.3f}, {z:.3f}]"
-              + ('' if result.returncode == 0 else f' [warn: {result.stderr.strip()}]'))
-
-
-def send_trajectory_gazebo(trajectory, dt=0.15, robot='ur20'):
+def send_trajectory_gazebo(trajectory, dt=0.15, robot='kr8'):
     """Drive Gazebo joints via gz transport topics (no ROS2 required)."""
     import time
     GZ_BIN = "/opt/homebrew/bin/gz" if os.path.exists("/opt/homebrew/bin/gz") else "gz"
 
-    if robot in ('kr6', 'kr8', 'kr6_r700'):
-        model_name = 'kr6_r700'
-        joints = ['joint_1', 'joint_2', 'joint_3', 'joint_4', 'joint_5', 'joint_6']
-        topics = [f"/model/{model_name}/joint/{j}/0/cmd_pos" for j in joints]
-    else:
-        joints = ['shoulder_pan_joint', 'shoulder_lift_joint', 'elbow_joint',
-                  'wrist_1_joint', 'wrist_2_joint', 'wrist_3_joint']
-        topics = [f"/model/{robot}/joint/{j}/0/cmd_pos" for j in joints]
+    # Joint topics of models/kr8_r2100_demo. For another arm, use the topics of its model.
+    topics = [f"/kuka_cmd/j{i}" for i in range(1, 7)]
 
     step_dt = dt / max(len(trajectory), 1)
     for q in trajectory:
@@ -473,11 +462,11 @@ def send_trajectory_gazebo(trajectory, dt=0.15, robot='ur20'):
     return True
 
 
-def send_trajectory_ros(trajectory, dt=0.15, robot='kuka'):
+def send_trajectory_ros(trajectory, dt=0.15, robot='kr8'):
     """Send a joint trajectory via ROS2 FollowJointTrajectory action.
 
     ROS1 equivalent used actionlib.SimpleActionClient + FollowJointTrajectoryGoal.
-    ROS2 uses rclpy.action.ActionClient (matches refuel_mission_commander.py pattern).
+    ROS2 uses rclpy.action.ActionClient (FollowJointTrajectory goal).
     """
     _ensure_ros_path()
     import rclpy # type: ignore
@@ -571,7 +560,7 @@ def send_trajectory_compliant(trajectory, dt=0.05, robot='ur5'):
 
 _RVIZ_PUB = None
 
-def send_trajectory_rviz(trajectory, dt=0.15, robot='kuka'):
+def send_trajectory_rviz(trajectory, dt=0.15, robot='kr8'):
     """Publish joint states for RViz visualization (no Gazebo physics).
 
     ROS1 used rospy.Publisher + rospy.Rate + rospy.Time.now().
@@ -725,40 +714,30 @@ def plot_joint_angles(all_traj, save_path):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="KUKA KR6 R700 Autonomous Refueling Mission")
+        description="Autonomous refuelling mission")
     parser.add_argument("--gazebo", action="store_true",
                         help="Execute in Gazebo via gz transport (no ROS2 required)")
     parser.add_argument("--ros", action="store_true",
-                        help="Execute on ROS Noetic + Gazebo")
+                        help="Execute through ros2_control")
     parser.add_argument("--rviz", action="store_true",
                         help="Visualise in RViz only (no Gazebo physics)")
     parser.add_argument("--waypoints", type=int, default=30,
                         help="Waypoints per coarse segment")
-    parser.add_argument("--target-x", type=float, default=TARGET_XYZ_DEFAULT[0])
-    parser.add_argument("--target-y", type=float, default=TARGET_XYZ_DEFAULT[1])
-    parser.add_argument("--target-z", type=float, default=TARGET_XYZ_DEFAULT[2])
+    parser.add_argument("--target", type=float, nargs=3, metavar=("X", "Y", "Z"),
+                        help="Fuel inlet position in the robot base frame, in metres")
+    parser.add_argument("--dispenser", type=float, nargs=3, metavar=("X", "Y", "Z"),
+                        help="Dispenser position in the robot base frame, in metres")
     parser.add_argument("--seed", type=int, default=None,
-                        help="Random seed for obstacle placement (default: random)")
-    parser.add_argument("--mirror-return", action="store_true",
-                        help="Return along the reversed approach path instead of re-planning")
-    parser.add_argument("--robot", type=str, default="kuka", choices=["kuka", "ur5", "kr8", "ur20"],
-                        help="Target robot platform (default: kuka)")
+                        help="Random seed of the planner (default: random)")
+    parser.add_argument("--robot", type=str, default="kr8", choices=sorted(STATIONS),
+                        help="Arm and station to plan for (default: kr8)")
     parser.add_argument("--compliant", action="store_true",
                         help="Use admittance control for fine insertion/extraction (UR5 only)")
-    parser.add_argument("--world", type=str, default="test_ur20",
-                        help="Gz Sim world name for dot spawning (default: test_ur20)")
     args = parser.parse_args()
 
-    active_robot = args.robot.lower()
-    if active_robot == "ur5":
-        kin_params = KIN_UR5
-    elif active_robot == "ur20":
-        kin_params = KIN_UR20
-    elif active_robot == "kr8":
-        kin_params = KIN_KR8_R2100
-    else:
-        kin_params = KIN_KR210_R3100
-        
+    active_robot = args.robot
+    station = STATIONS[active_robot]
+    kin_params = station['kin']
     joint_limits_deg = np.asarray(
         kin_params.get('joint_limits', JOINT_LIMITS_DEFAULT), dtype=float
     )
@@ -767,120 +746,82 @@ def main():
     # Inject active platform parameters into bubble strips
     bs_set_kinematics(kin_params, joint_limits_rad)
 
-    target_xyz = np.array([args.target_x, args.target_y, args.target_z])
+    target_xyz = np.array(args.target or station['target'], dtype=float)
+    DISPENSER_XYZ = np.array(args.dispenser or station['dispenser'], dtype=float)
+    obs_list = station['obstacles']
+    q_home = station['rest']
     n_wp = args.waypoints
-    rng = np.random.default_rng(args.seed)
+    np.random.seed(args.seed)
 
     print("=" * 65)
     print(f"  {active_robot.upper()} — Autonomous Refueling Mission")
     print("  IK-Geo + STOMP + Elastic Strips")
     print("=" * 65)
+    print(f"\n[Dispenser]    [{DISPENSER_XYZ[0]:.3f}, {DISPENSER_XYZ[1]:.3f}, {DISPENSER_XYZ[2]:.3f}]")
+    print(f"[Inlet]        [{target_xyz[0]:.3f}, {target_xyz[1]:.3f}, {target_xyz[2]:.3f}]")
 
-    print(f"\n[Target]       [{target_xyz[0]:.3f}, {target_xyz[1]:.3f}, {target_xyz[2]:.3f}]")
-    if active_robot in ("kr8", "ur20"):
-        target_xyz = np.array([1.296, 0.095, 0.715])
-    
-    inlet_xyz, inlet_R = get_inlet_pose(target_xyz, robot=active_robot)
-    
-    # Pre-approach: pull back 10cm along approach direction
-    pre_xyz, _ = get_preapproach_pose(inlet_xyz, inlet_R, standoff=0.10, robot=active_robot)
-
-    print(f"[Inlet]        [{inlet_xyz[0]:.3f}, {inlet_xyz[1]:.3f}, {inlet_xyz[2]:.3f}]")
-    print(f"[Pre-approach] [{pre_xyz[0]:.3f}, {pre_xyz[1]:.3f}, {pre_xyz[2]:.3f}]")
-
-    print(f"\n[IK-Geo] Solving for {active_robot.upper()} target pose...")
-    Q_target = IK_solve(inlet_R, inlet_xyz, robot=active_robot)
-    Q_v_target = filter_solutions(Q_target, Q_HOME, limits=joint_limits_deg)
-    if Q_v_target.size == 0:
-        print(f"  No valid IK solution for {active_robot.upper()} Target!")
-        return
-    q_target = Q_v_target[:, 0]
-    
-    print(f"\n[IK-Geo] Solving for {active_robot.upper()} pre-approach pose...")
-    Q_pre = IK_solve(inlet_R, pre_xyz, robot=active_robot)
-    Q_v_pre = filter_solutions(Q_pre, Q_HOME, limits=joint_limits_deg)
-    if Q_v_pre.size == 0:
-        print(f"  No valid IK solution for {active_robot.upper()} Pre-approach!")
-        return
-    q_pre = Q_v_pre[:, 0]
-
-    # --- Step 3: Dispenser Pose (robot-local frame, yaw=-1.6273) ---
-    if active_robot == "kr8":
-        DISPENSER_XYZ = np.array([0.181, 1.329, 0.925])
-        TARGET_XYZ = np.array([1.296, 0.095, 0.715])
-    else:
-        DISPENSER_XYZ = np.array([0.230, 1.459, 1.123])
-        TARGET_XYZ = target_xyz
-    
-    # For the dispenser, we use a 'face-the-target' orientation
-    # Point the tool axis (+X) directly from the base to the target
+    # ── Step 1: Dispenser pose, facing the dispenser with a 20 deg tilt ──
     disp_yaw = np.arctan2(DISPENSER_XYZ[1], DISPENSER_XYZ[0])
-    # Use a slight downward tilt (-20 deg) to ensure natural reaching
     R_dispenser = rot(np.array([0, 0, 1]), disp_yaw) @ rot(np.array([0, 1, 0]), -0.35)
-    
-    print(f"\n[IK-Geo] Solving for {active_robot.upper()} dispenser pose at {DISPENSER_XYZ}...")
-    Q_disp = IK_solve(R_dispenser, DISPENSER_XYZ, robot=active_robot)
-    Q_v_disp = filter_solutions(Q_disp, Q_HOME, limits=joint_limits_deg)
-    if Q_v_disp.size == 0:
-        print(f"  No valid IK solution for {active_robot.upper()} Dispenser!")
-        return
-    q_disp = Q_v_disp[:, 0]
-    _, p_disp = fwd_kinematics(q_disp, kin=kin_params)
-    if np.linalg.norm(p_disp - DISPENSER_XYZ) > 1e-3:
-        print(f"  Dispenser is out of reach for {active_robot.upper()}.")
-        return
-    print(f"     Dispenser Joints: {np.round(np.degrees(q_disp), 1)} deg")
+    Q_disp = filter_solutions(IK_solve(R_dispenser, DISPENSER_XYZ, robot=active_robot),
+                              Q_HOME, limits=joint_limits_deg)
+    if (Q_disp.size == 0 or
+            np.linalg.norm(fwd_kinematics(Q_disp[:, 0], kin=kin_params)[1] - DISPENSER_XYZ) > 1e-3):
+        print(f"  Dispenser is out of reach for {active_robot.upper()}. Set --dispenser X Y Z.")
+        return 1
+    q_disp = Q_disp[:, 0]
+    print(f"     Dispenser joints:    {np.round(np.degrees(q_disp), 1)} deg")
 
-    _, p_chk = fwd_kinematics(q_target, kin=kin_params)
-    print(f"     Target Joints:    {np.round(np.degrees(q_target), 1)} deg")
-    target_err = np.linalg.norm(p_chk - inlet_xyz)
-    print(f"     Target FK error:  {target_err:.2e} m")
-    if target_err > 1e-3:
-        print(f"  Target is out of reach for {active_robot.upper()}. Set --target-x, --target-y and --target-z.")
-        return
-
-    # ── Step 2: Obstacle Sync ──────────────────────────────────────
-    print("\n[Obstacles] Syncing spherical collision envelopes for static Gazebo meshes...")
-    if active_robot == "kr8":
-        obs_list = [
-            # --- TRAFFIC CONE (world: 1.172, -12.852) ---
-            (np.array([0.990, 1.218, 0.20]), 0.35),
-            # --- PRIUS FRONT CORNER (approximate keep-out) ---
-            (np.array([1.40, -0.50, 0.50]), 0.60),
-        ]
+    # ── Step 2: Inlet and pre-approach poses, 10 cm apart ───────────
+    inlet_xyz = target_xyz
+    if station['approach_yaw'] is not None:
+        pose = straight_in_pose(inlet_xyz, station['approach_yaw'], 0.10, kin_params,
+                                joint_limits_deg, obs_list, q_disp, active_robot)
     else:
-        obs_list = [
-            (np.array([0.972, 1.266, 0.208]), 0.40),
-            (np.array([1.527, -0.954, 0.708]), 0.50),
-        ]
+        _, R = get_inlet_pose(target_xyz, robot=active_robot)
+        pre, _ = get_preapproach_pose(inlet_xyz, R, standoff=0.10, robot=active_robot)
+        Q_pre = filter_solutions(IK_solve(R, pre, robot=active_robot), q_disp, limits=joint_limits_deg)
+        Q_in = (filter_solutions(IK_solve(R, inlet_xyz, robot=active_robot), Q_pre[:, 0],
+                                 limits=joint_limits_deg) if Q_pre.size else Q_pre)
+        pose = (R, pre, Q_pre[:, 0], Q_in[:, 0]) if Q_in.size else None
+    if (pose is None or
+            np.linalg.norm(fwd_kinematics(pose[3], kin=kin_params)[1] - inlet_xyz) > 1e-3):
+        print(f"  Inlet is out of reach for {active_robot.upper()}. Set --target X Y Z.")
+        return 1
+    inlet_R, pre_xyz, q_pre, q_target = pose
+    print(f"     Pre-approach joints: {np.round(np.degrees(q_pre), 1)} deg")
+    print(f"     Inlet joints:        {np.round(np.degrees(q_target), 1)} deg")
 
-    # ── Step 3: 8-Phase Mission Pipeline ─────────────────────────────
-    q_home = (np.array([0.0, -np.pi/2, np.pi/2, -np.pi/2, -np.pi/2, 0.0])
-              if active_robot == 'ur20' else Q_REST)
+    # ── Step 3: 8-phase mission ─────────────────────────────────────
+    def free_motion(q_a, q_b, name):
+        return plan_clear(q_a, q_b, obs_list, name, n_wp, joint_limits_deg, kin_params)
 
-    # Phase 1: REST -> Dispenser
-    seg_p1 = plan_stomp(q_home, q_disp, obs_list,
-                        "Phase 1: REST -> Dispenser", n_wp, limits=joint_limits_deg, kin=kin_params)
+    def straight_line(p_a, p_b, q_a, name):
+        traj = plan_cartesian(p_a, p_b, inlet_R, q_a, name, n_wp=15, kin=kin_params, robot=active_robot)
+        if traj is None:
+            return None
+        rho = path_clearance(traj, obs_list)
+        print(f"     Clearance: {rho:.3f} m")
+        return traj if rho > 0 else None
 
-    # Phase 3: Dispenser -> Pre-approach
-    seg_p3 = plan_stomp(q_disp, q_pre, obs_list,
-                        "Phase 3: Dispenser -> Pre-approach", n_wp, limits=joint_limits_deg, kin=kin_params)
-
-    # Phase 4: Fine Insertion (Pre-approach -> Target)
-    seg_p4 = plan_cartesian(pre_xyz, inlet_xyz, inlet_R,
-                            q_pre, "Phase 4: Pre-approach -> Target", n_wp=15, kin=kin_params)
-
-    # Phase 6: Fine Extraction (Target -> Pre-approach)
-    seg_p6 = plan_cartesian(inlet_xyz, pre_xyz, inlet_R,
-                            q_target, "Phase 6: Target -> Pre-approach", n_wp=15, kin=kin_params)
-
-    # Phase 7: Pre-approach -> Dispenser
-    seg_p7 = plan_stomp(q_pre, q_disp, obs_list,
-                        "Phase 7: Pre-approach -> Dispenser", n_wp, limits=joint_limits_deg, kin=kin_params)
-
-    # Phase 8: Dispenser -> REST
-    seg_p8 = plan_stomp(q_disp, q_home, obs_list,
-                        "Phase 8: Dispenser -> REST", n_wp, limits=joint_limits_deg, kin=kin_params)
+    plans = [
+        lambda: free_motion(q_home, q_disp, "Phase 1: REST -> Dispenser"),
+        lambda: free_motion(q_disp, q_pre, "Phase 3: Dispenser -> Pre-approach"),
+        lambda: straight_line(pre_xyz, inlet_xyz, q_pre, "Phase 4: Pre-approach -> Inlet"),
+        lambda: straight_line(inlet_xyz, pre_xyz, q_target, "Phase 6: Inlet -> Pre-approach"),
+        lambda: free_motion(q_pre, q_disp, "Phase 7: Pre-approach -> Dispenser"),
+        lambda: free_motion(q_disp, q_home, "Phase 8: Dispenser -> REST"),
+    ]
+    planned = []
+    for plan in plans:
+        traj = plan()
+        if traj is None:
+            print("\n  No collision-free path found. Mission not started.")
+            return 1
+        planned.append(traj)
+    seg_p1, seg_p3, seg_p4, seg_p6, seg_p7, seg_p8 = planned
+    print(f"\n  Smallest clearance over the mission: "
+          f"{min(path_clearance(t, obs_list) for t in planned):.3f} m")
 
     # ── Step 4: Concatenate full trajectory ───────────────────────
     full_traj = np.vstack([seg_p1, seg_p3, seg_p4, seg_p6, seg_p7, seg_p8])
@@ -931,13 +872,9 @@ def main():
     # ── Step 7: Execute motion ────────────────────────────────────
     if args.gazebo:
         import time as _time
-        print(f"\n[Dots] Spawning marker dots in world '{args.world}'...")
-        spawn_dots_gazebo(world_name=args.world)
-        Q_HOME_GZ = (np.array([0.0, -np.pi/2, np.pi/2, -np.pi/2, -np.pi/2, 0.0])
-                     if active_robot == 'ur20' else Q_HOME)
         print(f"\n  Settling at home pose...")
         for _ in range(5):
-            send_trajectory_gazebo(Q_HOME_GZ.reshape(1, -1), dt=0.2, robot=active_robot)
+            send_trajectory_gazebo(q_home.reshape(1, -1), dt=0.2, robot=active_robot)
         _time.sleep(2.0)
         for i, (label, traj, dt, _compliant) in enumerate(segments, 1):
             print(f"\n  Step {i}/{len(segments)}: {label}")
@@ -1001,4 +938,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

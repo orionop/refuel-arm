@@ -21,20 +21,8 @@ output_graphs/
 # OS
 .DS_Store
 
-# Third-party templates
-ros2-claude-code-template/
-
 # Third-party car meshes (clone separately: git clone https://github.com/ayushgaud/gazebo_cars.git)
 gazebo_cars/
-
-# Official College Report Template (Do not track in this repo)
-RAIT_CSBS_BE_Internship_LATEX_TEMPLATE_EVEN_2025_26/
-
-# KFI research paper workspace (isolated from main codebase)
-paper/
-
-# Agent Audit
-self_contribution_audit.md
 
 # Temporary IK-Geo Clone Folder
 ik-geo/
@@ -47,9 +35,6 @@ refueling/kuka_refuel_ws/build/
 refueling/kuka_refuel_ws/install/
 refueling/kuka_refuel_ws/log/
 
-# Cloned third-party robot stacks (re-cloneable from upstream)
-obstacle/kuka_robot_descriptions/
-obstacle/Universal_Robots_ROS2_GZ_Simulation/
 __pycache__/
 *.pyc
 scratch/
@@ -58,12 +43,6 @@ scratch/
 venv/
 .venv/
 env/
-
-# NEO baseline — cloned third-party repos (re-cloneable from upstream)
-obstacle/neo_baseline/neo/
-obstacle/neo_baseline/robotics-toolbox-python/
-obstacle/neo_baseline/swift/
-obstacle/neo_baseline/pybullet_build.log
 
 # Deprecated / not in use (kept locally)
 deprecated/
